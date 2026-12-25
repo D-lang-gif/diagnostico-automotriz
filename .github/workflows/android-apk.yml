@@ -1,0 +1,52 @@
+name: Android APK
+
+on:
+  push:
+    branches: [main, "cursor/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+      - name: Build web
+        run: |
+          npm ci --prefix web
+          npm run build --prefix web
+      - name: Sync Capacitor
+        run: |
+          npm ci --prefix mobile
+          cd mobile && npx cap sync android
+      - name: Assemble debug APK
+        working-directory: mobile/android
+        run: ./gradlew assembleDebug --no-daemon
+      - name: Stage APK
+        run: cp mobile/android/app/build/outputs/apk/debug/app-debug.apk diagnostico-automotriz-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: diagnostico-automotriz-debug
+          path: diagnostico-automotriz-debug.apk
+      - name: Publish rolling release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-latest
+          name: APK Android de depuración
+          body: |
+            APK de depuración para pruebas. No es una publicación de Play Store.
+            iOS no tiene IPA en esta release: hace falta Mac, Xcode y firma de Apple.
+          files: diagnostico-automotriz-debug.apk
+          prerelease: true
+          make_latest: false
