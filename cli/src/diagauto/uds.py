@@ -58,6 +58,30 @@ class UdsClient:
             raise UdsError("Respuesta inesperada a ClearDiagnosticInformation")
         return response
 
+    def security_seed(self, level: int = 0x01) -> bytes:
+        response = self.request(bytes([0x27, level]))
+        if len(response) < 2 or response[0] != 0x67:
+            raise UdsError("Respuesta inesperada a SecurityAccess seed")
+        return response[2:]
+
+    def security_key(self, level: int, key: bytes) -> bytes:
+        response = self.request(bytes([0x27, level + 1]) + key)
+        if not response or response[0] != 0x67:
+            raise UdsError("SecurityAccess rechazó la llave")
+        return response
+
+    def routine(self, control: int, routine_id: int, data: bytes = b"") -> bytes:
+        response = self.request(bytes([0x31, control, (routine_id >> 8) & 0xFF, routine_id & 0xFF]) + data)
+        if not response or response[0] != 0x71:
+            raise UdsError("Respuesta inesperada a RoutineControl")
+        return response
+
+    def write_data_by_id(self, did: int, data: bytes) -> bytes:
+        response = self.request(bytes([0x2E, (did >> 8) & 0xFF, did & 0xFF]) + data)
+        if len(response) < 3 or response[0] != 0x6E:
+            raise UdsError("Respuesta inesperada a WriteDataByIdentifier")
+        return response
+
     def tester_present(self, suppress: bool = True) -> bytes | None:
         sub = 0x80 if suppress else 0x00
         if suppress:

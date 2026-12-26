@@ -21,7 +21,7 @@ diagauto = "diagauto.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-diagauto = ["data/*.json"]
+diagauto = ["data/*.json", "advanced/*.json"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

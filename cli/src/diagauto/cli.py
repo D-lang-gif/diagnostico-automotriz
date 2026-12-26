@@ -44,12 +44,20 @@ def main(argv: list[str] | None = None) -> int:
     uds.add_argument("--did", default="F190")
     uds.add_argument("--yes", action="store_true")
 
+    advanced = sub.add_parser("advanced", help="Funciones avanzadas Ford, GM y Nissan")
+    advanced.add_argument("brand", choices=["ford", "gm", "nissan", "matrix"])
+    advanced.add_argument("--procedure", default="")
+    advanced.add_argument("--simulate", action="store_true")
+    advanced.add_argument("--accelerate", action="store_true", help="Solo con --simulate: acorta los tiempos")
+
     args = parser.parse_args(argv)
 
     if args.cmd == "ports":
         return cmd_ports()
     if args.cmd == "uds":
         return cmd_uds(args)
+    if args.cmd == "advanced":
+        return cmd_advanced(args)
 
     elm = open_elm(args)
     try:
@@ -184,6 +192,51 @@ def cmd_live(elm: Elm327, args) -> int:
             writer = csv.DictWriter(fh, fieldnames=keys)
             writer.writeheader()
             writer.writerows(rows)
+    return 0
+
+
+def cmd_advanced(args) -> int:
+    from .advanced.plugins import brand_plugin, load_matrix
+    from .advanced.relearn import RelearnClock, ford_spare_key_steps, gm_relearn_steps
+    from .advanced.security import OEM_MESSAGE
+
+    if args.brand == "matrix":
+        print(json.dumps(load_matrix(), ensure_ascii=False, indent=2))
+        return 0
+    plugin = brand_plugin(args.brand)
+    if not args.procedure:
+        print(json.dumps(plugin, ensure_ascii=False, indent=2))
+        return 0
+    procedure = next((item for item in plugin["procedures"] if item["id"] == args.procedure), None)
+    if procedure is None:
+        print("Procedimiento desconocido", file=sys.stderr)
+        return 2
+    if not procedure["standalone"]:
+        print(procedure["note"])
+        print(OEM_MESSAGE[args.brand])
+        return 3
+    if not args.simulate:
+        print("Procedimiento guiado. Ejecuta los pasos en el vehículo. Esta orden no envía seed-key.")
+    else:
+        print("MODO SIMULADOR — tiempos de laboratorio, no es un vehículo.", file=sys.stderr)
+    if args.procedure == "gm-relearn-30":
+        steps = gm_relearn_steps("30")
+    elif args.procedure == "gm-relearn-10":
+        steps = gm_relearn_steps("10")
+    elif args.procedure == "ford-pats-spare":
+        steps = ford_spare_key_steps()
+    else:
+        print(procedure["note"])
+        return 0
+    clock = RelearnClock(steps, accelerate=args.simulate and args.accelerate)
+    while not clock.done:
+        step = clock.current()
+        print(f"{step.name} ({step.seconds}s, ignición {step.ignition})")
+        if not (args.simulate and args.accelerate):
+            print("Confirma el paso en el vehículo y espera el tiempo indicado. El CLI no adelanta el reloj real.")
+            return 0
+        clock.tick(1)
+    print("Secuencia temporizada completa.")
     return 0
 
 

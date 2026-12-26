@@ -7,8 +7,14 @@ import { SimulatorTransport } from "../obd/simulator";
 import type { ByteTransport, DtcRecord, PidSample, TransportKind } from "../obd/types";
 import { icon, type IconName } from "./icons";
 import { decodePid } from "../obd/pids";
+import { CAPABILITY, OEM_MESSAGE } from "../advanced/matrix";
+import { UdsFlashSession } from "../advanced/flash";
+import { fordSpareKeySteps, gmRelearnSteps, RelearnClock, type TimedStep } from "../advanced/relearn";
+import { parseVoltage } from "../advanced/safety";
+import { SeedKeyProvider } from "../advanced/security";
+import { BrandSimulatorUds } from "../advanced/simulator";
 
-type View = "conexion" | "vehiculo" | "dtc" | "vivo" | "freeze" | "monitores" | "registro" | "ajustes";
+type View = "conexion" | "vehiculo" | "dtc" | "vivo" | "freeze" | "monitores" | "registro" | "avanzado" | "ajustes";
 
 interface LogRow {
   ts: string;
@@ -23,6 +29,7 @@ const NAV: { id: View; label: string; short: string; icon: IconName }[] = [
   { id: "freeze", label: "Freeze frame", short: "Freeze", icon: "clipboard-list" },
   { id: "monitores", label: "Monitores", short: "Monitores", icon: "gauge" },
   { id: "registro", label: "Registro", short: "Registro", icon: "scroll-text" },
+  { id: "avanzado", label: "Avanzado", short: "Avanzado", icon: "shield-alert" },
   { id: "ajustes", label: "Ajustes", short: "Ajustes", icon: "settings" },
 ];
 
@@ -53,6 +60,13 @@ const state = {
   wifiPort: "35000",
   bleUuid: "",
   networkNote: "",
+  brand: "ford",
+  authorized: false,
+  advancedLog: [] as string[],
+  relearn: null as RelearnClock | null,
+  relearnTimer: 0,
+  calBytes: null as Uint8Array | null,
+  calName: "",
 };
 
 export function mountApp(root: HTMLElement): void {
@@ -145,6 +159,8 @@ function viewHtml(): string {
       return monitorsView();
     case "registro":
       return logView();
+    case "avanzado":
+      return advancedView();
     case "ajustes":
       return settingsView();
   }
@@ -329,6 +345,51 @@ function logView(): string {
   `;
 }
 
+function advancedView(): string {
+  const plugin = CAPABILITY.brands[state.brand];
+  const rows = (plugin?.procedures ?? [])
+    .map(
+      (item) => `<tr>
+        <td>${escapeHtml(item.title)}</td>
+        <td><span class="chip ${item.standalone ? "ok" : "warn"}">${item.standalone ? "Guiado" : "OEM"}</span></td>
+        <td>${escapeHtml(item.note)}</td>
+        <td><button class="btn" data-proc="${escapeHtml(item.id)}">Abrir</button></td>
+      </tr>`,
+    )
+    .join("");
+  const step = state.relearn?.current();
+  return `
+    ${pagehead("Avanzado", "Ford, Chevrolet/GM y Nissan. Lo que exige algoritmo OEM no se simula como si fuera real.")}
+    <section class="panel">
+      <div class="toolbar">
+        <button class="btn ${state.brand === "ford" ? "primary" : ""}" data-brand="ford">Ford</button>
+        <button class="btn ${state.brand === "gm" ? "primary" : ""}" data-brand="gm">Chevrolet / GM</button>
+        <button class="btn ${state.brand === "nissan" ? "primary" : ""}" data-brand="nissan">Nissan</button>
+      </div>
+      <p class="note">${escapeHtml(OEM_MESSAGE[state.brand] ?? "")}</p>
+      <div class="tablewrap"><table><thead><tr><th>Procedimiento</th><th>Alcance</th><th>Límite</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+    </section>
+    <section class="panel">
+      <h2>Reaprendizaje temporizado</h2>
+      ${step ? `<p>${escapeHtml(step.name)}. Ignición ${step.ignition}. ${state.relearn?.accelerate ? "Simulador acelerado." : `${step.seconds} s.`}</p>` : `<p class="note">Abre un procedimiento guiado. El simulador se etiqueta y puede acelerar el reloj.</p>`}
+      <div class="toolbar">
+        <button class="btn" id="relearn-sim">Simular tiempos</button>
+        <button class="btn" id="relearn-stop">Detener</button>
+      </div>
+    </section>
+    <section class="panel">
+      <h2>Reprogramación</h2>
+      <p class="note">Puede inutilizar el módulo. Motor apagado, mantenedor de batería y voltaje mínimo de 12.5 V. El archivo de calibración lo aporta el usuario. El navegador solo ejecuta el simulador; J2534 está en el CLI.</p>
+      <div class="toolbar">
+        <label class="btn">Archivo de calibración<input id="cal-file" type="file" hidden /></label>
+        <button class="btn danger" id="flash-sim">Reprogramar en simulador</button>
+      </div>
+      <p class="note">${state.calName ? `Archivo: ${escapeHtml(state.calName)}` : "Sin archivo de calibración."} Rol autorizado: ${state.authorized ? "sí" : "no"}.</p>
+      <div class="audit">${state.advancedLog.map((line) => `<div>${escapeHtml(line)}</div>`).join("") || "Sin operaciones avanzadas."}</div>
+    </section>
+  `;
+}
+
 function settingsView(): string {
   return `
     ${pagehead("Ajustes", "Parámetros de conexión. No modifican la ECU.")}
@@ -344,6 +405,8 @@ function settingsView(): string {
     <section class="panel">
       <h2>Límites</h2>
       <p class="note">Las pruebas de actuadores están deshabilitadas. El borrado de DTC exige confirmación, motor apagado y vehículo detenido.</p>
+      <div class="toolbar"><button class="btn ${state.authorized ? "danger" : ""}" id="toggle-auth">${state.authorized ? "Desactivar rol autorizado" : "Activar rol autorizado"}</button></div>
+      <p class="note">El rol autorizado habilita escritura y reprogramación en esta sesión. No sustituye la autorización OEM.</p>
       <p class="note">Safari e iOS no soportan Web Serial ni Web Bluetooth. iPhone no usa adaptadores USB-serial genéricos ni Bluetooth Classic SPP.</p>
     </section>
   `;
@@ -489,6 +552,109 @@ function bind(root: HTMLElement, render: () => void): void {
   bindField(root, "#wifi-port", (value) => {
     state.wifiPort = value;
   });
+  root.querySelectorAll<HTMLButtonElement>("[data-brand]").forEach((btn) => {
+    btn.onclick = () => {
+      state.brand = btn.dataset.brand ?? "ford";
+      render();
+    };
+  });
+  root.querySelectorAll<HTMLButtonElement>("[data-proc]").forEach((btn) => {
+    btn.onclick = () => openProcedure(btn.dataset.proc ?? "", render);
+  });
+  on(root, "#relearn-sim", () => startRelearn(render, true));
+  on(root, "#relearn-stop", () => stopRelearn(render));
+  on(root, "#toggle-auth", () => {
+    state.authorized = !state.authorized;
+    state.advancedLog.push(state.authorized ? "Rol autorizado activado en esta sesión." : "Rol autorizado desactivado.");
+    render();
+  });
+  on(root, "#flash-sim", () => void runFlashSimulator(render));
+  const file = root.querySelector<HTMLInputElement>("#cal-file");
+  if (file) {
+    file.onchange = () => {
+      const chosen = file.files?.[0];
+      if (!chosen) return;
+      void chosen.arrayBuffer().then((buf) => {
+        state.calBytes = new Uint8Array(buf);
+        state.calName = chosen.name;
+        render();
+      });
+    };
+  }
+}
+
+function openProcedure(id: string, render: () => void): void {
+  const plugin = CAPABILITY.brands[state.brand];
+  const procedure = plugin?.procedures.find((item) => item.id === id);
+  if (!procedure) return;
+  state.advancedLog.push(`${procedure.title}: ${procedure.note}`);
+  if (!procedure.standalone) {
+    state.error = OEM_MESSAGE[state.brand] ?? procedure.note;
+    render();
+    return;
+  }
+  state.error = "";
+  const steps = stepsFor(id);
+  state.relearn = steps ? new RelearnClock(steps, false) : null;
+  render();
+}
+
+function stepsFor(id: string): TimedStep[] | null {
+  if (id === "gm-relearn-30") return gmRelearnSteps("30");
+  if (id === "gm-relearn-10") return gmRelearnSteps("10");
+  if (id === "ford-pats-spare") return fordSpareKeySteps();
+  return null;
+}
+
+function startRelearn(render: () => void, simulate: boolean): void {
+  if (!state.relearn) {
+    state.error = "Abre primero un procedimiento guiado.";
+    render();
+    return;
+  }
+  if (simulate) {
+    state.relearn = new RelearnClock(state.relearn.steps, true);
+    state.advancedLog.push("MODO SIMULADOR de marca: reloj acelerado, no es un vehículo.");
+  }
+  if (state.relearnTimer) window.clearInterval(state.relearnTimer);
+  state.relearnTimer = window.setInterval(() => {
+    if (!state.relearn) return;
+    state.relearn.tick(1);
+    if (state.relearn.done) {
+      window.clearInterval(state.relearnTimer);
+      state.relearnTimer = 0;
+      state.advancedLog.push("Secuencia temporizada completa.");
+    }
+    if (state.view === "avanzado") render();
+  }, simulate ? 200 : 1000);
+  render();
+}
+
+function stopRelearn(render: () => void): void {
+  if (state.relearnTimer) window.clearInterval(state.relearnTimer);
+  state.relearnTimer = 0;
+  render();
+}
+
+async function runFlashSimulator(render: () => void): Promise<void> {
+  state.error = "";
+  try {
+    if (!state.calBytes) throw new Error("Selecciona el archivo de calibración del usuario.");
+    const voltage = parseVoltage(state.session?.snapshot.voltage) ?? (state.session?.snapshot.simulator ? 12.6 : null);
+    const session = new UdsFlashSession(new BrandSimulatorUds(), new SeedKeyProvider(state.brand, true));
+    await session.run(state.calBytes, {
+      engineOff: true,
+      voltage,
+      maintainer: true,
+      authorized: state.authorized,
+      confirmed: window.confirm("SIMULADOR. Reprogramar puede inutilizar un módulo real. ¿Continuar solo en el simulador?"),
+    });
+    state.advancedLog.push("MODO SIMULADOR: reprogramación de laboratorio terminada. No se escribió ningún módulo.");
+    state.advancedLog.push(...session.audit);
+  } catch (err) {
+    state.error = err instanceof Error ? err.message : String(err);
+  }
+  render();
 }
 
 function bindField(root: HTMLElement, selector: string, set: (value: string) => void): void {

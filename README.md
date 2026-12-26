@@ -39,4 +39,5 @@ Más detalle:
 - [Seguridad](docs/seguridad.md)
 - [Instalación y cómo compartir](docs/instalacion.md)
 - [Termux](docs/termux.md)
+- [Funciones avanzadas](docs/avanzado.md)
 - [App móvil](docs/movil.md)
