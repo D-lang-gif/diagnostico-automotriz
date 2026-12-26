@@ -1,6 +1,6 @@
 {
   "appId": "mx.rmv.diagnostico",
-  "appName": "Diagnóstico Automotriz",
+  "appName": "RMV Diagnóstico",
   "webDir": "../web/dist",
   "server": {
     "androidScheme": "https"

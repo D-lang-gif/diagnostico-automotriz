@@ -4,26 +4,50 @@ import { listNativeDevices, nativeNetworkInfo, nativePlatform, NativeTransport }
 import { SerialTransport, serialSupported } from "../obd/serial";
 import { DiagnosticSession } from "../obd/session";
 import { SimulatorTransport } from "../obd/simulator";
-import type { ByteTransport, PidSample, TransportKind } from "../obd/types";
+import type { ByteTransport, DtcRecord, PidSample, TransportKind } from "../obd/types";
+import { icon, type IconName } from "./icons";
+import { decodePid } from "../obd/pids";
 
-type View = "conexion" | "vehiculo" | "dtc" | "vivo" | "freeze" | "monitores" | "registro";
+type View = "conexion" | "vehiculo" | "dtc" | "vivo" | "freeze" | "monitores" | "registro" | "ajustes";
 
 interface LogRow {
   ts: string;
   values: Record<string, string>;
 }
 
+const NAV: { id: View; label: string; short: string; icon: IconName }[] = [
+  { id: "conexion", label: "Conexión", short: "Conexión", icon: "cable" },
+  { id: "vehiculo", label: "Vehículo", short: "Vehículo", icon: "car" },
+  { id: "dtc", label: "Códigos DTC", short: "DTC", icon: "shield-alert" },
+  { id: "vivo", label: "Datos en vivo", short: "En vivo", icon: "activity" },
+  { id: "freeze", label: "Freeze frame", short: "Freeze", icon: "clipboard-list" },
+  { id: "monitores", label: "Monitores", short: "Monitores", icon: "gauge" },
+  { id: "registro", label: "Registro", short: "Registro", icon: "scroll-text" },
+  { id: "ajustes", label: "Ajustes", short: "Ajustes", icon: "settings" },
+];
+
+const GAUGE_PIDS = [
+  { pid: 0x0c, max: 8000 },
+  { pid: 0x0d, max: 240 },
+  { pid: 0x05, max: 130 },
+  { pid: 0x04, max: 100 },
+];
+
+const CHART_PIDS = [0x0c, 0x05, 0x11];
+
 const state = {
   view: "conexion" as View,
   session: null as DiagnosticSession | null,
   client: null as Elm327Client | null,
   busy: false,
+  liveRunning: false,
   status: "Sin conexión",
   error: "",
   initReport: null as InitReport | null,
   liveTimer: 0,
   logging: false,
   logRows: [] as LogRow[],
+  history: {} as Record<number, number[]>,
   devices: [] as { id: string; name: string; transport: string; detail: string }[],
   wifiHost: "192.168.0.10",
   wifiPort: "35000",
@@ -35,6 +59,7 @@ export function mountApp(root: HTMLElement): void {
   const render = () => {
     root.innerHTML = layout();
     bind(root, render);
+    drawCharts(root);
   };
   render();
   void detectNetwork(render);
@@ -42,56 +67,66 @@ export function mountApp(root: HTMLElement): void {
 
 function layout(): string {
   const sim = state.session?.snapshot.simulator;
+  const snap = state.session?.snapshot;
   const platform = nativePlatform();
   return `
-    <header>
-      <div>
-        <h1>Diagnóstico Automotriz</h1>
-        <p>OBD-II real por adaptador. Los datos del simulador se marcan como tales.</p>
-      </div>
-      <div class="muted">${escapeHtml(state.status)}</div>
-    </header>
-    ${browserBanner(platform)}
-    ${sim ? `<div class="banner sim">MODO SIMULADOR — no hay vehículo ni adaptador conectado. Los valores no provienen de un auto.</div>` : ""}
-    ${state.error ? `<div class="banner bad">${escapeHtml(state.error)}</div>` : ""}
-    <nav>
-      ${navBtn("conexion", "Conexión")}
-      ${navBtn("vehiculo", "Vehículo")}
-      ${navBtn("dtc", "Códigos")}
-      ${navBtn("vivo", "En vivo")}
-      ${navBtn("freeze", "Freeze frame")}
-      ${navBtn("monitores", "Monitores")}
-      ${navBtn("registro", "Registro")}
-    </nav>
-    <main>${viewHtml()}</main>
-    <dialog id="clear-dialog">
-      <form method="dialog">
-        <h2>Borrar códigos DTC</h2>
-        <p>Esta operación envía el Modo 04. El motor debe estar apagado y el vehículo detenido. Se borran códigos almacenados, pendientes y el freeze frame. Los códigos permanentes no se borran con este comando.</p>
-        <p>Las pruebas de actuadores permanecen deshabilitadas.</p>
-        <div class="row">
-          <button class="btn" value="cancel">Cancelar</button>
-          <button class="btn danger" id="confirm-clear" value="ok">Confirmar borrado</button>
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <div class="mark">RMV Séptimo Ángel</div>
+          <div class="product">RMV Diagnóstico Automotriz</div>
         </div>
-      </form>
+        <div class="topmeta">
+          <div class="meta-item"><span>VIN</span><strong>${escapeHtml(snap?.vin || "—")}</strong></div>
+          <div class="meta-item"><span>Protocolo</span><strong>${escapeHtml(snap?.protocolNumber || "—")}</strong></div>
+          <div class="status-pill ${statusClass()}"><i></i>${escapeHtml(state.status)}</div>
+        </div>
+      </header>
+      <div class="banners">
+        ${browserBanner(platform)}
+        ${sim ? `<div class="banner sim">MODO SIMULADOR. No hay vehículo ni adaptador. Los valores no provienen de un auto.</div>` : ""}
+        ${state.error ? `<div class="banner fault">${escapeHtml(state.error)}</div>` : ""}
+      </div>
+      <div class="workspace">
+        <nav class="sidenav" aria-label="Secciones">${NAV.map((item) => navBtn(item, false)).join("")}</nav>
+        <main>${state.busy ? loadingState() : viewHtml()}</main>
+      </div>
+      <nav class="bottomnav" aria-label="Secciones">${NAV.map((item) => navBtn(item, true)).join("")}</nav>
+    </div>
+    <dialog id="clear-dialog">
+      <h2>Borrar códigos DTC</h2>
+      <p>Se envía el Modo 04. El motor debe estar apagado y el vehículo detenido. Se borran códigos almacenados, pendientes y el freeze frame. Los códigos permanentes no se borran con este comando.</p>
+      <p>Las pruebas de actuadores permanecen deshabilitadas.</p>
+      <div class="toolbar">
+        <button class="btn" id="cancel-clear">Cancelar</button>
+        <button class="btn danger" id="confirm-clear">Confirmar borrado</button>
+      </div>
     </dialog>
   `;
 }
 
+function statusClass(): string {
+  if (state.busy) return "warn";
+  if (state.error) return "fault";
+  if (state.session?.snapshot.simulator) return "sim";
+  if (state.session) return "ok";
+  return "";
+}
+
 function browserBanner(platform: string): string {
   if (platform === "android") {
-    return `<div class="banner warn">App Android: USB OTG (CH340, FTDI, CP210x, PL2303, CDC-ACM), Bluetooth Classic SPP, BLE y Wi-Fi TCP.</div>`;
+    return `<div class="banner info">Android: USB OTG, Bluetooth Classic SPP, BLE y Wi-Fi TCP.</div>`;
   }
   if (platform === "ios") {
-    return `<div class="banner warn">App iOS: solo BLE y Wi-Fi TCP. iPhone no usa adaptadores USB-serial genéricos (requieren accesorios MFi) y Bluetooth Classic SPP no está disponible para apps de terceros.</div>`;
+    return `<div class="banner info">iOS: solo BLE y Wi-Fi TCP. USB-serial genérico requiere MFi. Bluetooth Classic SPP no está disponible.</div>`;
   }
   const serial = serialSupported() ? "Web Serial disponible" : "Web Serial no disponible";
   const ble = bluetoothSupported() ? "Web Bluetooth disponible" : "Web Bluetooth no disponible";
-  return `<div class="banner warn">${serial}. ${ble}. Usa Chrome o Edge. En Android, Chrome admite ambos. Safari e iOS no exponen Web Serial ni Web Bluetooth. Wi-Fi TCP, USB OTG y Bluetooth Classic SPP requieren la app nativa.</div>`;
+  return `<div class="banner info">${serial}. ${ble}. Requiere Chrome o Edge. Safari e iOS no exponen estas APIs.</div>`;
 }
 
-function navBtn(id: View, label: string): string {
-  return `<button data-view="${id}" class="${state.view === id ? "active" : ""}">${label}</button>`;
+function navBtn(item: (typeof NAV)[number], compact: boolean): string {
+  return `<button class="navbtn ${state.view === item.id ? "active" : ""}" data-view="${item.id}">${icon(item.icon)}<span>${compact ? item.short : item.label}</span></button>`;
 }
 
 function viewHtml(): string {
@@ -110,7 +145,13 @@ function viewHtml(): string {
       return monitorsView();
     case "registro":
       return logView();
+    case "ajustes":
+      return settingsView();
   }
+}
+
+function pagehead(title: string, detail: string): string {
+  return `<div class="pagehead"><div><h1>${title}</h1><p>${detail}</p></div></div>`;
 }
 
 function connectionView(): string {
@@ -118,7 +159,7 @@ function connectionView(): string {
   const devices = state.devices
     .map(
       (d) => `<tr>
-        <td>${escapeHtml(d.transport)}</td>
+        <td>${escapeHtml(transportLabel(d.transport))}</td>
         <td>${escapeHtml(d.name)}</td>
         <td>${escapeHtml(d.detail)}</td>
         <td><button class="btn" data-connect-native="${escapeHtml(d.transport)}" data-id="${escapeHtml(d.id)}">Conectar</button></td>
@@ -126,43 +167,38 @@ function connectionView(): string {
     )
     .join("");
   const steps = state.initReport
-    ? `<table><thead><tr><th>Paso</th><th>Resultado</th><th>Detalle</th></tr></thead><tbody>
+    ? `<div class="tablewrap"><table><thead><tr><th>Paso</th><th>Resultado</th><th>Detalle</th></tr></thead><tbody>
         ${state.initReport.steps
-          .map((s) => `<tr><td>${escapeHtml(s.name)}</td><td>${s.ok ? "OK" : "FALLÓ"}</td><td>${escapeHtml(s.detail)}</td></tr>`)
+          .map(
+            (s) =>
+              `<tr><td class="code">${escapeHtml(s.name)}</td><td><span class="chip ${s.ok ? "ok" : "fault"}">${s.ok ? "OK" : "Falló"}</span></td><td>${escapeHtml(s.detail)}</td></tr>`,
+          )
           .join("")}
-      </tbody></table>`
-    : `<p class="muted">Todavía no se ejecutó la secuencia de inicio.</p>`;
+      </tbody></table></div>`
+    : emptyState("Sin secuencia", "La inicialización ELM327 todavía no se ejecutó.");
 
   return `
+    ${pagehead("Conexión", "Cada transporte habla con un adaptador real. El simulador es un modo aparte.")}
     <section class="panel">
-      <h2>Prueba de conexión</h2>
-      <p class="muted">Cada transporte habla con un adaptador real. El simulador es un modo aparte y queda etiquetado.</p>
-      <div class="row">
-        <button class="btn primary" id="scan">Buscar adaptadores</button>
-        <button class="btn" id="usb" ${platform === "web" ? "" : "hidden"}>USB serial (Web Serial)</button>
-        <button class="btn" id="ble" ${platform === "web" ? "" : "hidden"}>Bluetooth LE (Web Bluetooth)</button>
+      <h2>Adaptador</h2>
+      <div class="toolbar">
+        <button class="btn primary" id="scan">${icon("radio")} Buscar</button>
+        <button class="btn" id="usb" ${platform === "web" ? "" : "hidden"}>USB serial</button>
+        <button class="btn" id="ble" ${platform === "web" ? "" : "hidden"}>Bluetooth LE</button>
+        <button class="btn" id="wifi" ${platform === "web" ? "disabled" : ""}>Wi-Fi TCP</button>
         <button class="btn" id="sim">Modo simulador</button>
-        <button class="btn" id="disconnect" ${state.session ? "" : "disabled"}>Desconectar</button>
+        <button class="btn" id="disconnect" ${state.session || state.client ? "" : "disabled"}>Desconectar</button>
       </div>
-      <div class="row">
-        <label>UUID BLE opcional <input id="ble-uuid" value="${escapeHtml(state.bleUuid)}" placeholder="FFE0 o UUID completo" /></label>
-      </div>
-      <div class="row">
-        <label>Host Wi-Fi <input id="wifi-host" value="${escapeHtml(state.wifiHost)}" /></label>
-        <label>Puerto <input id="wifi-port" value="${escapeHtml(state.wifiPort)}" /></label>
-        <button class="btn" id="wifi" ${platform === "web" ? "disabled" : ""}>Conectar Wi-Fi TCP</button>
-      </div>
-      <p class="muted">Wi-Fi ELM327: 192.168.0.10:35000 por defecto. También se usan 192.168.4.1:35000 y el puerto 23. ${escapeHtml(state.networkNote)}</p>
-      ${platform === "web" ? `<p class="muted">En el navegador, Wi-Fi TCP no está disponible porque la página no puede abrir sockets TCP. Instala la app Android o iOS para ese transporte.</p>` : ""}
-      ${platform === "ios" ? `<p class="muted">En iOS no se listan USB ni Bluetooth Classic. Empareja o enciende el adaptador BLE, o únete a la red Wi-Fi del ELM327.</p>` : ""}
+      <p class="note">Wi-Fi: ${escapeHtml(state.wifiHost)}:${escapeHtml(state.wifiPort)}. ${escapeHtml(state.networkNote || "Host y puerto se editan en Ajustes.")}</p>
+      ${platform === "web" ? `<p class="note">Wi-Fi TCP, USB OTG y Bluetooth Classic SPP requieren la app nativa.</p>` : ""}
     </section>
     <section class="panel">
-      <h2>Adaptadores encontrados</h2>
-      ${devices ? `<table><thead><tr><th>Transporte</th><th>Nombre</th><th>Detalle</th><th></th></tr></thead><tbody>${devices}</tbody></table>` : `<p class="muted">Sin lista todavía. En el navegador, USB y BLE piden el dispositivo en el diálogo del sistema.</p>`}
+      <h2>Adaptadores</h2>
+      ${devices ? `<div class="tablewrap"><table><thead><tr><th>Transporte</th><th>Nombre</th><th>Detalle</th><th></th></tr></thead><tbody>${devices}</tbody></table></div>` : emptyState("Sin búsqueda", "Busca adaptadores o abre el selector del navegador.")}
     </section>
     <section class="panel">
       <h2>Secuencia ELM327</h2>
-      <p class="muted">ATZ, ATE0, ATL0, ATS0, ATH1, ATSP0, 0100 y detección de protocolo.</p>
+      <p class="note">ATZ, ATE0, ATL0, ATS0, ATH1, ATSP0, 0100 y detección de protocolo.</p>
       ${steps}
     </section>
   `;
@@ -170,111 +206,211 @@ function connectionView(): string {
 
 function vehicleView(): string {
   const snap = state.session?.snapshot;
-  if (!snap) return emptyNeedConnection();
+  if (!snap) return needConnection("Vehículo");
+  const pids = state.session?.supportedPids.map((p) => p.toString(16).toUpperCase().padStart(2, "0")).join(" ") || "—";
   return `
+    ${pagehead("Vehículo", "Identificación leída de la ECU o del simulador.")}
     <section class="panel">
       <h2>Identificación</h2>
-      <table>
-        <tr><th>Origen</th><td>${snap.simulator ? "SIMULADOR" : escapeHtml(state.client?.label ?? snap.source)}</td></tr>
-        <tr><th>Protocolo</th><td>${escapeHtml(snap.protocol || "—")} (${escapeHtml(snap.protocolNumber || "—")})</td></tr>
-        <tr><th>VIN</th><td>${escapeHtml(snap.vin || "No leído")}</td></tr>
-        <tr><th>Voltaje</th><td>${escapeHtml(snap.voltage || "No leído")}</td></tr>
-        <tr><th>PID soportados</th><td>${state.session?.supportedPids.map((p) => p.toString(16).toUpperCase().padStart(2, "0")).join(" ") || "—"}</td></tr>
-      </table>
-      <div class="row"><button class="btn" id="refresh-id">Volver a leer VIN y voltaje</button></div>
+      <dl class="kv">
+        <dt>Origen</dt><dd>${snap.simulator ? "SIMULADOR" : escapeHtml(state.client?.label ?? snap.source)}</dd>
+        <dt>Protocolo</dt><dd>${escapeHtml(snap.protocol || "—")} (${escapeHtml(snap.protocolNumber || "—")})</dd>
+        <dt>VIN</dt><dd>${escapeHtml(snap.vin || "No leído")}</dd>
+        <dt>Voltaje</dt><dd>${escapeHtml(snap.voltage || "No leído")}</dd>
+        <dt>PID</dt><dd>${escapeHtml(pids)}</dd>
+      </dl>
+      <div class="toolbar" style="margin-top:16px"><button class="btn" id="refresh-id">Leer VIN y voltaje</button></div>
     </section>
   `;
 }
 
 function dtcView(): string {
   const snap = state.session?.snapshot;
-  if (!snap) return emptyNeedConnection();
-  const rows = snap.dtcs
-    .map(
-      (d) => `<tr><td>${escapeHtml(d.code)}</td><td>${escapeHtml(statusEs(d.status))}</td><td>${escapeHtml(d.description)}</td></tr>`,
-    )
-    .join("");
+  if (!snap) return needConnection("Códigos DTC");
+  const rows = snap.dtcs.map(dtcRow).join("");
   return `
+    ${pagehead("Códigos DTC", "Modo 03 almacenados, Modo 07 pendientes, Modo 0A permanentes.")}
     <section class="panel">
-      <h2>Códigos de falla</h2>
-      <p class="muted">Modo 03 almacenados, Modo 07 pendientes, Modo 0A permanentes. Descripciones genéricas SAE J2012.</p>
-      <div class="row">
+      <div class="toolbar">
         <button class="btn" id="refresh-dtc">Leer códigos</button>
         <button class="btn danger" id="clear-dtc">Borrar códigos</button>
       </div>
-      ${rows ? `<table><thead><tr><th>Código</th><th>Estado</th><th>Descripción</th></tr></thead><tbody>${rows}</tbody></table>` : `<p>No hay códigos reportados por la ECU en esta lectura.</p>`}
+      ${
+        rows
+          ? `<div class="tablewrap"><table><thead><tr><th>Código</th><th>Severidad</th><th>Estado</th><th>Descripción</th></tr></thead><tbody>${rows}</tbody></table></div>`
+          : emptyState("Sin códigos", "La ECU no reportó DTC en esta lectura.")
+      }
     </section>
   `;
 }
 
+function dtcRow(d: DtcRecord): string {
+  const severity = d.status === "pending" ? "warn" : "fault";
+  const label = d.status === "pending" ? "Advertencia" : "Falla";
+  return `<tr>
+    <td class="code">${escapeHtml(d.code)}</td>
+    <td><span class="chip ${severity}">${label}</span></td>
+    <td>${escapeHtml(statusEs(d.status))}</td>
+    <td>${escapeHtml(d.description)}</td>
+  </tr>`;
+}
+
 function liveView(): string {
   const snap = state.session?.snapshot;
-  if (!snap) return emptyNeedConnection();
+  if (!snap) return needConnection("Datos en vivo");
+  const byPid = new Map(snap.live.map((sample) => [sample.pid, sample]));
+  const gauges = GAUGE_PIDS.map((item) => gaugeCard(byPid.get(item.pid), item.max)).join("");
+  const others = snap.live.filter((sample) => !GAUGE_PIDS.some((item) => item.pid === sample.pid));
   return `
+    ${pagehead("Datos en vivo", state.liveRunning ? "Lectura periódica de PID soportados." : "Inicia la lectura para pedir PID a la ECU.")}
     <section class="panel">
-      <h2>Datos en vivo</h2>
-      <div class="row">
-        <button class="btn primary" id="live-start">Iniciar lectura</button>
+      <div class="toolbar">
+        <button class="btn primary" id="live-start">Iniciar</button>
         <button class="btn" id="live-stop">Detener</button>
-        <button class="btn" id="log-toggle">${state.logging ? "Detener CSV" : "Registrar CSV"}</button>
+        <button class="btn" id="log-toggle">${state.logging ? "Detener registro" : "Registrar CSV"}</button>
         <button class="btn" id="csv">Exportar CSV</button>
       </div>
-      <div class="grid">${snap.live.map(metric).join("") || `<p class="muted">Pulsa iniciar para pedir PID a la ECU.</p>`}</div>
+      ${snap.live.length ? `<div class="gauges">${gauges}</div><div class="readouts">${others.map(readout).join("")}</div>` : emptyState("Sin muestras", "Pulsa Iniciar para leer los PID.")}
+      <div class="charts">
+        ${CHART_PIDS.map((pid) => chartCard(byPid.get(pid), pid)).join("")}
+      </div>
     </section>
   `;
 }
 
 function freezeView(): string {
   const snap = state.session?.snapshot;
-  if (!snap) return emptyNeedConnection();
+  if (!snap) return needConnection("Freeze frame");
   return `
+    ${pagehead("Freeze frame", "Condiciones capturadas cuando se almacenó el DTC.")}
     <section class="panel">
-      <h2>Freeze frame</h2>
-      <div class="row"><button class="btn" id="refresh-freeze">Leer freeze frame</button></div>
-      <p>DTC asociado: ${escapeHtml(snap.freezeDtc || "Ninguno reportado")}</p>
-      <div class="grid">${snap.freeze.map(metric).join("")}</div>
+      <div class="toolbar"><button class="btn" id="refresh-freeze">Leer freeze frame</button></div>
+      <dl class="kv"><dt>DTC</dt><dd>${escapeHtml(snap.freezeDtc || "Ninguno reportado")}</dd></dl>
+      <div class="readouts" style="margin-top:16px">${snap.freeze.map(readout).join("") || ""}</div>
+      ${snap.freeze.length ? "" : emptyState("Sin freeze frame", "No hay cuadro congelado reportado.")}
     </section>
   `;
 }
 
 function monitorsView(): string {
   const report = state.session?.snapshot.readiness;
-  if (!state.session) return emptyNeedConnection();
-  if (!report) return `<section class="panel"><h2>Monitores</h2><p>La ECU no entregó el PID 01.</p><button class="btn" id="refresh-mon">Leer monitores</button></section>`;
+  if (!state.session) return needConnection("Monitores");
+  if (!report) {
+    return `${pagehead("Monitores", "Preparación según PID 01.")}<section class="panel"><button class="btn" id="refresh-mon">Leer monitores</button>${emptyState("Sin datos", "La ECU no entregó el PID 01.")}</section>`;
+  }
   const rows = report.monitors
-    .map((m) => `<tr><td>${escapeHtml(m.name)}</td><td>${m.available ? "Disponible" : "No disponible"}</td><td>${m.available ? (m.complete ? "Completo" : "Incompleto") : "—"}</td></tr>`)
+    .map((m) => {
+      const chip = !m.available ? `<span class="chip muted">No aplica</span>` : m.complete ? `<span class="chip ok">Completo</span>` : `<span class="chip warn">Incompleto</span>`;
+      return `<tr><td>${escapeHtml(m.name)}</td><td>${m.available ? "Disponible" : "No disponible"}</td><td>${chip}</td></tr>`;
+    })
     .join("");
   return `
+    ${pagehead("Monitores", "Estado de preparación desde el último borrado.")}
     <section class="panel">
-      <h2>Preparación de monitores</h2>
-      <p>MIL: ${report.milOn ? "encendida" : "apagada"}. DTC: ${report.dtcCount}. Encendido: ${report.ignition}.</p>
-      <button class="btn" id="refresh-mon">Leer monitores</button>
-      <table><thead><tr><th>Monitor</th><th>Soporte</th><th>Estado</th></tr></thead><tbody>${rows}</tbody></table>
+      <div class="toolbar"><button class="btn" id="refresh-mon">Leer monitores</button></div>
+      <dl class="kv">
+        <dt>MIL</dt><dd>${report.milOn ? "Encendida" : "Apagada"}</dd>
+        <dt>DTC</dt><dd>${report.dtcCount}</dd>
+        <dt>Encendido</dt><dd>${escapeHtml(report.ignition)}</dd>
+      </dl>
+      <div class="tablewrap" style="margin-top:16px"><table><thead><tr><th>Monitor</th><th>Soporte</th><th>Estado</th></tr></thead><tbody>${rows}</tbody></table></div>
     </section>
   `;
 }
 
 function logView(): string {
   const audit = state.client?.audit ?? [];
-  const lines = audit
-    .map((e) => `<div class="${e.dir.toLowerCase()}">${escapeHtml(e.ts)} ${e.dir} ${escapeHtml(e.text)}</div>`)
-    .join("");
+  const lines = audit.map((e) => `<div class="${e.dir.toLowerCase()}">${escapeHtml(e.ts)}  ${e.dir}  ${escapeHtml(e.text)}</div>`).join("");
   return `
+    ${pagehead("Registro", "Auditoría de cada comando enviado al adaptador.")}
     <section class="panel">
-      <h2>Auditoría de comandos</h2>
-      <p class="muted">Cada comando enviado al adaptador y cada respuesta quedan registrados.</p>
-      <div class="audit">${lines || "Sin comandos todavía."}</div>
+      <div class="audit">${lines || "Sin comandos."}</div>
     </section>
   `;
 }
 
-function metric(sample: PidSample): string {
-  const value = sample.value === null || sample.value === undefined ? "—" : String(sample.value);
-  return `<div class="metric"><div class="name">${escapeHtml(sample.name)}</div><div class="value">${escapeHtml(value)} <span class="unit">${escapeHtml(sample.unit)}</span></div></div>`;
+function settingsView(): string {
+  return `
+    ${pagehead("Ajustes", "Parámetros de conexión. No modifican la ECU.")}
+    <section class="panel">
+      <h2>Adaptador</h2>
+      <div class="fields">
+        <label class="field">UUID BLE<input id="ble-uuid" value="${escapeHtml(state.bleUuid)}" placeholder="FFE0 o UUID completo" /></label>
+        <label class="field">Host Wi-Fi<input id="wifi-host" value="${escapeHtml(state.wifiHost)}" /></label>
+        <label class="field">Puerto<input id="wifi-port" value="${escapeHtml(state.wifiPort)}" /></label>
+      </div>
+      <p class="note">Valores habituales: 192.168.0.10:35000, 192.168.4.1:35000 y puerto 23.</p>
+    </section>
+    <section class="panel">
+      <h2>Límites</h2>
+      <p class="note">Las pruebas de actuadores están deshabilitadas. El borrado de DTC exige confirmación, motor apagado y vehículo detenido.</p>
+      <p class="note">Safari e iOS no soportan Web Serial ni Web Bluetooth. iPhone no usa adaptadores USB-serial genéricos ni Bluetooth Classic SPP.</p>
+    </section>
+  `;
 }
 
-function emptyNeedConnection(): string {
-  return `<section class="panel"><p>Conecta un adaptador o entra al modo simulador desde la pantalla Conexión.</p></section>`;
+function gaugeCard(sample: PidSample | undefined, max: number): string {
+  const value = typeof sample?.value === "number" ? sample.value : null;
+  const ratio = value === null ? 0 : Math.max(0, Math.min(1, (value + (sample?.unit === "°C" ? 40 : 0)) / (max + (sample?.unit === "°C" ? 40 : 0))));
+  return `<article class="gauge">
+    <div class="label">${escapeHtml(sample?.name || "Sin dato")}</div>
+    <div class="readout">${value === null ? "—" : formatNumber(value)}<span class="unit">${escapeHtml(sample?.unit || "")}</span></div>
+    <div class="meter" aria-hidden="true"><span style="width:${Math.round(ratio * 100)}%"></span></div>
+  </article>`;
+}
+
+function readout(sample: PidSample): string {
+  const value = sample.value === null || sample.value === undefined ? "—" : String(sample.value);
+  return `<article class="readout-card"><div class="label">${escapeHtml(sample.name)}</div><div class="value">${escapeHtml(value)} <span class="unit">${escapeHtml(sample.unit)}</span></div></article>`;
+}
+
+function chartCard(sample: PidSample | undefined, pid: number): string {
+  const title = sample?.name || decodePid(pid, []).name;
+  const unit = sample?.unit || "";
+  return `<article class="chart"><header><span>${escapeHtml(title)}</span><span>${escapeHtml(unit)}</span></header><canvas data-chart="${pid}" width="320" height="120"></canvas></article>`;
+}
+
+function drawCharts(root: HTMLElement): void {
+  root.querySelectorAll<HTMLCanvasElement>("canvas[data-chart]").forEach((canvas) => {
+    const pid = Number(canvas.dataset.chart);
+    const series = state.history[pid] ?? [];
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.strokeStyle = "#2c3640";
+    ctx.beginPath();
+    ctx.moveTo(0, h - 1);
+    ctx.lineTo(w, h - 1);
+    ctx.stroke();
+    if (series.length < 2) return;
+    const min = Math.min(...series);
+    const max = Math.max(...series);
+    const span = max - min || 1;
+    ctx.strokeStyle = "#c6a15b";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    series.forEach((value, index) => {
+      const x = (index / (series.length - 1)) * (w - 4) + 2;
+      const y = h - 8 - ((value - min) / span) * (h - 16);
+      if (index === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  });
+}
+
+function emptyState(title: string, detail: string): string {
+  return `<div class="empty"><strong>${escapeHtml(title)}</strong>${escapeHtml(detail)}</div>`;
+}
+
+function loadingState(): string {
+  return `<div class="loading"><strong>Inicializando</strong>Secuencia ELM327 en curso.</div>`;
+}
+
+function needConnection(title: string): string {
+  return `${pagehead(title, "Se requiere una sesión abierta.")}${emptyState("Sin conexión", "Conecta un adaptador o entra al modo simulador.")}`;
 }
 
 function statusEs(status: string): string {
@@ -283,8 +419,24 @@ function statusEs(status: string): string {
   return "Permanente";
 }
 
+function transportLabel(kind: string): string {
+  const labels: Record<string, string> = {
+    serial: "USB serial",
+    bluetooth: "Bluetooth LE",
+    "usb-otg": "USB OTG",
+    spp: "SPP",
+    "ble-native": "BLE",
+    "wifi-tcp": "Wi-Fi TCP",
+  };
+  return labels[kind] ?? kind;
+}
+
+function formatNumber(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(1);
+}
+
 function bind(root: HTMLElement, render: () => void): void {
-  root.querySelectorAll<HTMLButtonElement>("nav button").forEach((btn) => {
+  root.querySelectorAll<HTMLButtonElement>("[data-view]").forEach((btn) => {
     btn.onclick = () => {
       state.view = btn.dataset.view as View;
       render();
@@ -301,20 +453,20 @@ function bind(root: HTMLElement, render: () => void): void {
   on(root, "#refresh-freeze", () => run(render, async () => state.session?.readFreezeFrame()));
   on(root, "#refresh-mon", () => run(render, async () => state.session?.refreshReadiness()));
   on(root, "#live-start", () => startLive(render));
-  on(root, "#live-stop", () => stopLive());
+  on(root, "#live-stop", () => {
+    stopLive();
+    render();
+  });
   on(root, "#log-toggle", () => {
     state.logging = !state.logging;
     render();
   });
   on(root, "#csv", () => exportCsv());
-  on(root, "#clear-dtc", () => {
-    const dialog = root.querySelector<HTMLDialogElement>("#clear-dialog");
-    dialog?.showModal();
-  });
+  on(root, "#clear-dtc", () => root.querySelector<HTMLDialogElement>("#clear-dialog")?.showModal());
+  on(root, "#cancel-clear", () => root.querySelector<HTMLDialogElement>("#clear-dialog")?.close());
   const confirm = root.querySelector<HTMLButtonElement>("#confirm-clear");
   if (confirm) {
-    confirm.onclick = (ev) => {
-      ev.preventDefault();
+    confirm.onclick = () => {
       root.querySelector<HTMLDialogElement>("#clear-dialog")?.close();
       void run(render, async () => state.session?.clearDtcs());
     };
@@ -323,21 +475,25 @@ function bind(root: HTMLElement, render: () => void): void {
     btn.onclick = () => {
       const transport = btn.dataset.connectNative as TransportKind;
       const id = btn.dataset.id ?? "";
-      void connectNative(transport, id, render);
+      if (transport === "serial") void connectWeb("serial", render);
+      else if (transport === "bluetooth") void connectWeb("bluetooth", render);
+      else void connectNative(transport, id, render);
     };
   });
-  const uuid = root.querySelector<HTMLInputElement>("#ble-uuid");
-  if (uuid) uuid.onchange = () => {
-    state.bleUuid = uuid.value.trim();
-  };
-  const host = root.querySelector<HTMLInputElement>("#wifi-host");
-  if (host) host.onchange = () => {
-    state.wifiHost = host.value.trim();
-  };
-  const port = root.querySelector<HTMLInputElement>("#wifi-port");
-  if (port) port.onchange = () => {
-    state.wifiPort = port.value.trim();
-  };
+  bindField(root, "#ble-uuid", (value) => {
+    state.bleUuid = value;
+  });
+  bindField(root, "#wifi-host", (value) => {
+    state.wifiHost = value;
+  });
+  bindField(root, "#wifi-port", (value) => {
+    state.wifiPort = value;
+  });
+}
+
+function bindField(root: HTMLElement, selector: string, set: (value: string) => void): void {
+  const el = root.querySelector<HTMLInputElement>(selector);
+  if (el) el.onchange = () => set(el.value.trim());
 }
 
 function on(root: HTMLElement, selector: string, fn: () => void): void {
@@ -354,7 +510,7 @@ async function scan(render: () => void): Promise<void> {
       id: "web-serial",
       name: serialSupported() ? "Selector Web Serial" : "Web Serial no disponible",
       transport: "serial",
-      detail: "Chrome/Edge. El diálogo del navegador lista los puertos USB CDC/ELM327.",
+      detail: "Chrome o Edge. El diálogo lista puertos USB CDC y ELM327.",
     });
     state.devices.push({
       id: "web-ble",
@@ -382,7 +538,7 @@ async function detectNetwork(render: () => void): Promise<void> {
     return;
   }
   state.networkNote = info.connected
-    ? `Red actual: ${info.ssid || "sin SSID"} IP ${info.ip || "—"}${info.likelyElmWifi ? ". Parece la red de un ELM327 Wi-Fi." : "."}`
+    ? `Red: ${info.ssid || "sin SSID"} ${info.ip || ""}${info.likelyElmWifi ? ". Compatible con ELM327 Wi-Fi." : "."}`
     : "Sin red Wi-Fi detectada.";
   if (info.suggestedHost) state.wifiHost = info.suggestedHost;
   if (info.suggestedPort) state.wifiPort = String(info.suggestedPort);
@@ -414,10 +570,7 @@ async function connectWifi(render: () => void): Promise<void> {
     return;
   }
   const port = Number(state.wifiPort || "35000");
-  await connectTransport(
-    new NativeTransport("wifi-tcp", { host: state.wifiHost, port }, `Wi-Fi ${state.wifiHost}:${port}`),
-    render,
-  );
+  await connectTransport(new NativeTransport("wifi-tcp", { host: state.wifiHost, port }, `Wi-Fi ${state.wifiHost}:${port}`), render);
 }
 
 async function connectNative(kind: TransportKind, id: string, render: () => void): Promise<void> {
@@ -428,7 +581,8 @@ async function connectTransport(transport: ByteTransport, render: () => void): P
   stopLive();
   state.error = "";
   state.busy = true;
-  state.status = "Conectando…";
+  state.status = "Conectando";
+  state.history = {};
   render();
   try {
     if (state.client) await state.client.disconnect();
@@ -441,6 +595,7 @@ async function connectTransport(transport: ByteTransport, render: () => void): P
       state.client = client;
       state.status = `Falló ${failed.name}`;
       state.error = `La inicialización se detuvo en ${failed.name}: ${failed.detail}`;
+      state.view = "conexion";
       return;
     }
     const session = new DiagnosticSession(client);
@@ -453,7 +608,7 @@ async function connectTransport(transport: ByteTransport, render: () => void): P
     await session.readFreezeFrame();
     state.client = client;
     state.session = session;
-    state.status = transport.kind === "simulator" ? "Simulador activo" : `Conectado: ${transport.label}`;
+    state.status = transport.kind === "simulator" ? "Simulador" : "Conectado";
     state.view = "vehiculo";
   } catch (err) {
     state.error = err instanceof Error ? err.message : String(err);
@@ -469,6 +624,7 @@ async function disconnect(render: () => void): Promise<void> {
   if (state.client) await state.client.disconnect();
   state.client = null;
   state.session = null;
+  state.history = {};
   state.status = "Sin conexión";
   state.view = "conexion";
   render();
@@ -476,10 +632,18 @@ async function disconnect(render: () => void): Promise<void> {
 
 function startLive(render: () => void): void {
   stopLive();
+  state.liveRunning = true;
   const tick = async () => {
     if (!state.session) return;
     try {
       const samples = await state.session.pollLive();
+      for (const sample of samples) {
+        if (typeof sample.value === "number") {
+          const series = state.history[sample.pid] ?? [];
+          series.push(sample.value);
+          state.history[sample.pid] = series.slice(-40);
+        }
+      }
       if (state.logging) {
         const values: Record<string, string> = {};
         for (const sample of samples) values[sample.name] = sample.value === null ? "" : String(sample.value);
@@ -498,6 +662,7 @@ function startLive(render: () => void): void {
 function stopLive(): void {
   if (state.liveTimer) window.clearInterval(state.liveTimer);
   state.liveTimer = 0;
+  state.liveRunning = false;
 }
 
 function exportCsv(): void {
@@ -533,9 +698,5 @@ async function run(render: () => void, fn: () => Promise<unknown>): Promise<void
 }
 
 function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }

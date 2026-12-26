@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">Diagnóstico Automotriz</string>
-    <string name="title_activity_main">Diagnóstico Automotriz</string>
+    <string name="app_name">RMV Diagnóstico</string>
+    <string name="title_activity_main">RMV Diagnóstico</string>
     <string name="package_name">mx.rmv.diagnostico</string>
     <string name="custom_url_scheme">mx.rmv.diagnostico</string>
 </resources>

@@ -1,13 +1,13 @@
 {
-  "name": "Diagnóstico Automotriz",
-  "short_name": "DiagAuto",
+  "name": "RMV Diagnóstico Automotriz",
+  "short_name": "RMV Diag",
   "lang": "es-MX",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#1b1f24",
-  "theme_color": "#1b1f24",
+  "background_color": "#0c0f12",
+  "theme_color": "#0c0f12",
   "description": "Lectura OBD-II real por USB, Bluetooth o Wi-Fi, con modo simulador etiquetado.",
   "icons": [
     {

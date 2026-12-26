@@ -1,4 +1,4 @@
-# Diagnóstico Automotriz
+# RMV Diagnóstico Automotriz
 
 Sistema de diagnóstico OBD-II/UDS para Raúl. Interfaz y documentación en español de México.
 
