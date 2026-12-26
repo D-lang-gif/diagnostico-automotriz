@@ -1,4 +1,4 @@
-import table from "../../../shared/dtc-genericos-es.json";
+import table from "../data/dtc-genericos-es.json";
 
 const DESCRIPTIONS = table as Record<string, string>;
 
