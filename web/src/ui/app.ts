@@ -1,6 +1,6 @@
 import { BluetoothTransport, bluetoothSupported } from "../obd/bluetooth";
 import { Elm327Client, type InitReport } from "../obd/elm327";
-import { listNativeDevices, nativeNetworkInfo, nativePlatform, NativeTransport } from "../obd/native";
+import { listNativeDevices, nativeNetworkInfo, nativePlatform, NativeTransport, requestNativePermissions } from "../obd/native";
 import { SerialTransport, serialSupported } from "../obd/serial";
 import { DiagnosticSession } from "../obd/session";
 import { SimulatorTransport } from "../obd/simulator";
@@ -524,8 +524,18 @@ async function scan(render: () => void): Promise<void> {
   await run(render, async () => {
     const kinds = platform === "android" ? ["usb-otg", "spp", "ble-native"] : ["ble-native"];
     for (const kind of kinds) {
-      const found = await listNativeDevices(kind);
-      state.devices.push(...found);
+      try {
+        if (kind === "spp" || kind === "ble-native") await requestNativePermissions(kind);
+        const found = await listNativeDevices(kind);
+        state.devices.push(...found);
+      } catch (err) {
+        state.devices.push({
+          id: kind,
+          name: "No disponible",
+          transport: kind,
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
     await detectNetwork(() => undefined);
   });

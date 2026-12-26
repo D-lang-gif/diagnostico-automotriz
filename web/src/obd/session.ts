@@ -99,8 +99,11 @@ export class DiagnosticSession {
 
   async clearDtcs(): Promise<void> {
     const bytes = await this.client.obd("04", 8000);
-    if (bytes[0] !== 0x44 && bytes.length > 0) {
-      // Some adapters return only 44; empty after success is also seen.
+    if (bytes[0] === 0x7f) {
+      throw new Error(`La ECU rechazó el borrado de DTC: ${bytes.map((b) => b.toString(16).padStart(2, "0")).join(" ")}`);
+    }
+    if (bytes.length > 0 && bytes[0] !== 0x44) {
+      throw new Error("La ECU no confirmó el borrado de DTC");
     }
     await this.refreshDtcs();
     await this.refreshReadiness();

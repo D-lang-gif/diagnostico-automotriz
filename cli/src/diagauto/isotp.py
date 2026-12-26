@@ -82,6 +82,11 @@ class IsoTpSocket:
         else:
             raise ValueError("ISO-TP de este CLI envía solicitudes de hasta 7 bytes")
 
+        return self.receive()
+
+    def receive(self) -> bytes:
+        import can
+
         deadline_frames: list[bytes] = []
         expected = None
         while True:

@@ -93,8 +93,12 @@ def dispatch(elm: Elm327, args) -> int:
         if not args.yes:
             print("Para borrar DTC confirma con --yes. Motor apagado y vehículo detenido.", file=sys.stderr)
             return 2
-        elm.obd("04", 8)
-        print("Solicitud de borrado enviada.")
+        response = elm.obd("04", 8)
+        if not response or response[0] != 0x44:
+            detail = response.hex(" ") if response else "sin respuesta"
+            print(f"La ECU no confirmó el borrado: {detail}", file=sys.stderr)
+            return 2
+        print("Borrado confirmado por la ECU.")
         print_dtcs(elm)
         return 0
     if args.cmd == "pids":

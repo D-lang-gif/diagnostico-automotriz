@@ -30,3 +30,13 @@ def test_uds_read_vin_did():
     data = client.read_data_by_id(0xF190)
     assert data.startswith(b"1D4")
     assert bus.sent[0].data[1] == 0x22
+
+
+def test_uds_waits_after_response_pending():
+    pending = FakeMsg(0x7E8, bytes([0x03, 0x7F, 0x22, 0x78, 0, 0, 0, 0]))
+    done = FakeMsg(0x7E8, bytes([0x06, 0x62, 0xF1, 0x90, 0x31, 0x44, 0x34, 0x00]))
+    bus = FakeBus([pending, done])
+    client = UdsClient(IsoTpSocket(bus, 0x7E0, 0x7E8, timeout=0.1))
+    data = client.read_data_by_id(0xF190)
+    assert data.startswith(b"1D4")
+    assert len(bus.sent) == 1

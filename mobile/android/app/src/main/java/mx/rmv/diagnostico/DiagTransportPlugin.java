@@ -71,7 +71,8 @@ public class DiagTransportPlugin extends Plugin {
     private UsbSerialPort usbPort;
     private BluetoothSocket sppSocket;
     private BluetoothGatt gatt;
-    private BluetoothGattCharacteristic bleChar;
+    private BluetoothGattCharacteristic bleNotifyChar;
+    private BluetoothGattCharacteristic bleWriteChar;
     private Socket wifiSocket;
     private OutputStream out;
 
@@ -155,9 +156,9 @@ public class DiagTransportPlugin extends Plugin {
             String data = call.getString("data", "");
             byte[] bytes = Base64.decode(data, Base64.DEFAULT);
             if (usbPort != null) usbPort.write(bytes, 1000);
-            else if (bleChar != null && gatt != null) {
-                bleChar.setValue(bytes);
-                gatt.writeCharacteristic(bleChar);
+            else if (bleWriteChar != null && gatt != null) {
+                bleWriteChar.setValue(bytes);
+                gatt.writeCharacteristic(bleWriteChar);
             } else if (out != null) {
                 out.write(bytes);
                 out.flush();
@@ -364,7 +365,7 @@ public class DiagTransportPlugin extends Plugin {
                     for (BluetoothGattCharacteristic ch : service.getCharacteristics()) {
                         int props = ch.getProperties();
                         if ((props & BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0 || (props & BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0) {
-                            bleChar = ch;
+                            bleNotifyChar = ch;
                             g.setCharacteristicNotification(ch, true);
                             BluetoothGattDescriptor ccc = ch.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"));
                             if (ccc != null) {
@@ -373,9 +374,7 @@ public class DiagTransportPlugin extends Plugin {
                             }
                         }
                         if ((props & (BluetoothGattCharacteristic.PROPERTY_WRITE | BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)) != 0) {
-                            if (bleChar == null || (bleChar.getProperties() & (BluetoothGattCharacteristic.PROPERTY_WRITE | BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)) == 0) {
-                                bleChar = ch;
-                            }
+                            if (bleWriteChar == null) bleWriteChar = ch;
                         }
                     }
                 }
@@ -389,7 +388,8 @@ public class DiagTransportPlugin extends Plugin {
             }
         });
         synchronized (lock) { lock.wait(8000); }
-        if (bleChar == null) throw new Exception("El adaptador BLE no expuso una característica de notificación");
+        if (bleNotifyChar == null) throw new Exception("El adaptador BLE no expuso una característica de notificación");
+        if (bleWriteChar == null) throw new Exception("El adaptador BLE no expuso una característica de escritura");
         JSObject ret = new JSObject();
         ret.put("label", "BLE " + device.getAddress());
         call.resolve(ret);
@@ -460,7 +460,8 @@ public class DiagTransportPlugin extends Plugin {
         usbPort = null;
         sppSocket = null;
         gatt = null;
-        bleChar = null;
+        bleNotifyChar = null;
+        bleWriteChar = null;
         wifiSocket = null;
         out = null;
         rx.clear();

@@ -24,11 +24,13 @@ class UdsClient:
 
     def request(self, payload: bytes) -> bytes:
         response = self.isotp.request(payload)
+        pending = 0
+        while response and response[0] == 0x7F and len(response) > 2 and response[2] == 0x78 and pending < 8:
+            response = self.isotp.receive()
+            pending += 1
         if response and response[0] == 0x7F:
             sid = response[1] if len(response) > 1 else 0
             nrc = response[2] if len(response) > 2 else 0
-            if nrc == 0x78:
-                response = self.isotp.request(b"")  # no reenvía; el llamador reintenta
             raise UdsError(f"NRC 0x{nrc:02X} ({NRC.get(nrc, 'desconocido')}) al servicio 0x{sid:02X}")
         return response
 

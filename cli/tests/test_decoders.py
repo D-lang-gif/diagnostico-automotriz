@@ -40,6 +40,9 @@ def test_readiness():
     report = decode_readiness(bytes([0x81, 0x07, 0xE1, 0x00]))
     assert report["mil"] is True
     assert report["dtc_count"] == 1
+    diesel = decode_readiness(bytes([0x00, 0x0F, 0x41, 0x00]))
+    assert diesel["ignition"] == "compresion"
+    assert any(item["name"] == "Filtro de partículas" for item in diesel["monitors"])
 
 
 def test_simulator_session():

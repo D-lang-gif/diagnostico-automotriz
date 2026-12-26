@@ -100,6 +100,13 @@ export class NativeTransport implements ByteTransport {
   }
 }
 
+export async function requestNativePermissions(transport: string): Promise<void> {
+  const plugin = nativePlugin();
+  if (!plugin) return;
+  const result = await plugin.requestPermissions({ transport });
+  if (!result.granted) throw new Error(result.detail || "Permiso denegado");
+}
+
 export async function listNativeDevices(transport: string): Promise<NativeDevice[]> {
   const plugin = nativePlugin();
   if (!plugin) return [];

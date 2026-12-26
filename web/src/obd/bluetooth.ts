@@ -21,7 +21,8 @@ export class BluetoothTransport implements ByteTransport {
   readonly kind = "bluetooth" as const;
   label = "Bluetooth LE";
   private device: BluetoothDevice | null = null;
-  private characteristic: BluetoothRemoteGATTCharacteristic | null = null;
+  private notifyChar: BluetoothRemoteGATTCharacteristic | null = null;
+  private writeChar: BluetoothRemoteGATTCharacteristic | null = null;
   private buffer: number[] = [];
 
   constructor(private readonly customUuid?: string) {}
@@ -42,21 +43,17 @@ export class BluetoothTransport implements ByteTransport {
     if (!server) throw new Error("No se pudo conectar GATT");
 
     const services = await server.getPrimaryServices();
-    let chosen: BluetoothRemoteGATTCharacteristic | null = null;
     for (const service of services) {
       const chars = await service.getCharacteristics();
       for (const ch of chars) {
-        if (ch.properties.notify || ch.properties.indicate) {
-          chosen = ch;
-          if (ch.properties.write || ch.properties.writeWithoutResponse) break;
-        }
+        if (!this.notifyChar && (ch.properties.notify || ch.properties.indicate)) this.notifyChar = ch;
+        if (!this.writeChar && (ch.properties.write || ch.properties.writeWithoutResponse)) this.writeChar = ch;
       }
-      if (chosen && (chosen.properties.write || chosen.properties.writeWithoutResponse)) break;
     }
-    if (!chosen) throw new Error("El dispositivo BLE no expone una característica de notificación");
-    this.characteristic = chosen;
-    await chosen.startNotifications();
-    chosen.addEventListener("characteristicvaluechanged", (ev) => {
+    if (!this.notifyChar) throw new Error("El dispositivo BLE no expone una característica de notificación");
+    if (!this.writeChar) throw new Error("El dispositivo BLE no expone una característica de escritura");
+    await this.notifyChar.startNotifications();
+    this.notifyChar.addEventListener("characteristicvaluechanged", (ev) => {
       const target = ev.target as BluetoothRemoteGATTCharacteristic;
       const value = target.value;
       if (!value) return;
@@ -66,25 +63,26 @@ export class BluetoothTransport implements ByteTransport {
 
   async close(): Promise<void> {
     try {
-      await this.characteristic?.stopNotifications();
+      await this.notifyChar?.stopNotifications();
     } catch {
       /* ignore */
     }
     this.device?.gatt?.disconnect();
-    this.characteristic = null;
+    this.notifyChar = null;
+    this.writeChar = null;
     this.device = null;
     this.buffer = [];
   }
 
   async write(data: Uint8Array): Promise<void> {
-    if (!this.characteristic) throw new Error("BLE desconectado");
+    if (!this.writeChar) throw new Error("BLE desconectado");
     const chunkSize = 20;
     for (let i = 0; i < data.length; i += chunkSize) {
       const slice = data.slice(i, i + chunkSize);
-      if (this.characteristic.properties.writeWithoutResponse) {
-        await this.characteristic.writeValueWithoutResponse(slice);
+      if (this.writeChar.properties.writeWithoutResponse) {
+        await this.writeChar.writeValueWithoutResponse(slice);
       } else {
-        await this.characteristic.writeValue(slice);
+        await this.writeChar.writeValue(slice);
       }
     }
   }
