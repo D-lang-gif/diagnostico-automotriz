@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "diagauto"
+version = "1.0.0"
+description = "CLI de diagnóstico OBD-II/UDS para Termux, Linux, macOS y Windows"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = ["pyserial>=3.5"]
+
+[project.optional-dependencies]
+can = ["python-can>=4.0"]
+dev = ["pytest>=7.0"]
+
+[project.scripts]
+diagauto = "diagauto.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+diagauto = ["data/*.json", "advanced/*.json"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

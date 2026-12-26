@@ -1,0 +1,40 @@
+{
+  "brands": {
+    "ford": {
+      "name": "Ford",
+      "oem": "Ford Security / FDRS",
+      "procedures": [
+        {"id": "ford-pats-spare", "title": "PATS: alta de llave de repuesto con dos llaves ya programadas", "standalone": true, "note": "Procedimiento temporizado publicado. No lee PIN ni calcula seed-key."},
+        {"id": "ford-pin", "title": "Lectura de PIN / outcode-incode PATS", "standalone": false, "note": "Requiere FDRS o algoritmo licenciado. No se calcula aquí."},
+        {"id": "ford-key-all-lost", "title": "Programación con todas las llaves perdidas", "standalone": false, "note": "Requiere Ford Security / FDRS y autorización del gateway."},
+        {"id": "ford-trans", "title": "Reaprendizaje adaptativo 6R/10R y cuerpo de solenoides", "standalone": false, "note": "El identificador de rutina depende de la calibración. No se envía un ID inventado. Usar FDRS."},
+        {"id": "ford-coding", "title": "Codificación PCM/BCM/tablero", "standalone": false, "note": "0x2E/0x31 solo con DID y datos del procedimiento de servicio. Sin mapa inventado."},
+        {"id": "ford-reflash", "title": "Reprogramación UDS", "standalone": false, "note": "La máquina de estados UDS y J2534 está implementada. El archivo de calibración lo aporta el usuario. La sesión de programación exige seed-key OEM."}
+      ]
+    },
+    "gm": {
+      "name": "Chevrolet / GM",
+      "oem": "SPS2 + ACDelco TDS",
+      "procedures": [
+        {"id": "gm-relearn-30", "title": "Reaprendizaje de seguridad 30 minutos", "standalone": true, "note": "Tres ciclos de 10 minutos con ignición en ON, documentado en información de servicio GM para plataformas que lo soportan."},
+        {"id": "gm-relearn-10", "title": "Reaprendizaje de seguridad 10 minutos", "standalone": true, "note": "Un ciclo de 10 minutos en las plataformas que lo documentan. Confirmar en el manual del modelo."},
+        {"id": "gm-pin", "title": "Lectura de PIN de inmovilizador", "standalone": false, "note": "Requiere SPS2 / ACDelco TDS o algoritmo licenciado."},
+        {"id": "gm-key", "title": "Alta de llave o control remoto", "standalone": false, "note": "Después del reaprendizaje temporizado, el alta de una llave nueva en plataformas recientes exige herramienta OEM."},
+        {"id": "gm-trans", "title": "Fast learn / adaptive pressure de transmisión", "standalone": false, "note": "GDS2/SPS. No se inventa la rutina."},
+        {"id": "gm-coding", "title": "Codificación y matching de módulos", "standalone": false, "note": "SPS2. Escritura 0x2E deshabilitada sin datos de servicio y rol autorizado."},
+        {"id": "gm-reflash", "title": "Reprogramación UDS", "standalone": false, "note": "Estado UDS y J2534 listos. Calibración aportada por el usuario. Seed-key OEM obligatorio."}
+      ]
+    },
+    "nissan": {
+      "name": "Nissan",
+      "oem": "NERS / CONSULT + gateway seguro",
+      "procedures": [
+        {"id": "nissan-pin", "title": "Lectura de PIN NATS", "standalone": false, "note": "Requiere NERS/CONSULT o algoritmo licenciado. No se calcula aquí."},
+        {"id": "nissan-key", "title": "Registro de llave NATS", "standalone": false, "note": "Requiere CONSULT y, en modelos recientes, gateway seguro."},
+        {"id": "nissan-cvt", "title": "Contador de deterioro de fluido CVT y conform", "standalone": false, "note": "Función CONSULT documentada. El comando exacto depende del modelo; no se envía una rutina inventada."},
+        {"id": "nissan-coding", "title": "Codificación de módulos", "standalone": false, "note": "CONSULT. Sin mapa de configuración inventado."},
+        {"id": "nissan-reflash", "title": "Reprogramación UDS", "standalone": false, "note": "Estado UDS y J2534 listos. Calibración del usuario. Seed-key y gateway OEM."}
+      ]
+    }
+  }
+}
